@@ -1,0 +1,59 @@
+import com.atlassian.jira.component.ComponentAccessor
+import com.atlassian.jira.event.type.EventDispatchOption
+import com.atlassian.jira.issue.MutableIssue
+import com.atlassian.jira.issue.index.IssueIndexingService
+
+def currentIssue = event?.issue
+
+if (currentIssue == null || !currentIssue.isSubTask()) {
+    return
+}
+
+def issueManager = ComponentAccessor.getIssueManager()
+def indexingService = ComponentAccessor.getComponent(IssueIndexingService)
+
+def parentIssue = currentIssue.getParentObject()
+if (parentIssue == null) {
+    return
+}
+
+MutableIssue mutableParent = issueManager.getIssueObject(parentIssue.id)
+if (mutableParent == null) {
+    return
+}
+
+def deletedSubtaskId = event.getClass().simpleName.contains("Deleted") ? currentIssue.id : null
+
+def subtasks = mutableParent.getSubTaskObjects() ?: []
+
+long totalEstimate = subtasks
+        .findAll { it.id != deletedSubtaskId }
+        .inject(0L) { long total, subtask ->
+            total + ((subtask.originalEstimate as Long) ?: 0L)
+        }
+
+long currentEstimate = (mutableParent.originalEstimate as Long) ?: 0L
+
+if (currentEstimate == totalEstimate) {
+    return
+}
+
+def executionUser = event.user ?: ComponentAccessor.getJiraAuthenticationContext().getLoggedInUser()
+
+if (executionUser == null) {
+    log.warn("No execution user available for ${mutableParent.key}")
+    return
+}
+
+mutableParent.setOriginalEstimate(totalEstimate)
+
+issueManager.updateIssue(
+        executionUser,
+        mutableParent,
+        EventDispatchOption.DO_NOT_DISPATCH,
+        false
+)
+
+indexingService.reIndex(mutableParent)
+
+log.info("Updated original estimate for ${mutableParent.key}: ${currentEstimate} -> ${totalEstimate} seconds")
