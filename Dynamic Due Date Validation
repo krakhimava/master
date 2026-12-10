@@ -1,0 +1,55 @@
+import java.time.DayOfWeek
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.time.format.DateTimeParseException
+import com.atlassian.jira.component.ComponentAccessor
+
+def dueDateField = getFieldById("duedate")
+def rawValue = dueDateField.getValue()
+
+dueDateField.clearError()
+
+if (!rawValue || rawValue.toString().trim().isEmpty()) {
+    return
+}
+
+def applicationProperties = ComponentAccessor.getApplicationProperties()
+def datePattern = applicationProperties.getString("jira.date.picker.java.format") ?: "d/MMM/yy"
+def authContext = ComponentAccessor.getJiraAuthenticationContext()
+def locale = authContext.getLocale()
+
+def currentUser = authContext.getLoggedInUser()
+def tzManager = ComponentAccessor.getTimeZoneManager()
+ZoneId zoneId = currentUser ? tzManager.getTimeZoneforUser(currentUser).toZoneId() : ZoneId.systemDefault()
+
+LocalDate selectedDate
+
+try {
+    if (rawValue instanceof Date) {
+        selectedDate = new Date(rawValue.getTime())
+                .toInstant()
+                .atZone(zoneId)
+                .toLocalDate()
+    } else {
+        def formatter = DateTimeFormatter.ofPattern(datePattern, locale)
+        selectedDate = LocalDate.parse(rawValue.toString().trim(), formatter)
+    }
+} catch (DateTimeParseException e) {
+    dueDateField.setError("Please enter a valid due date.")
+    return
+}
+
+def today = LocalDate.now(zoneId)
+
+if (selectedDate.isBefore(today)) {
+    dueDateField.setError("Due date cannot be in the past.")
+    return
+}
+
+if (selectedDate.dayOfWeek in [DayOfWeek.SATURDAY, DayOfWeek.SUNDAY]) {
+    dueDateField.setError("Due date must fall on a working day.")
+    return
+}
+
+dueDateField.clearError()
