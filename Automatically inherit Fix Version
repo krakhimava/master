@@ -1,0 +1,62 @@
+import com.atlassian.jira.component.ComponentAccessor
+import com.atlassian.jira.event.type.EventDispatchOption
+import com.atlassian.jira.issue.MutableIssue
+import com.atlassian.jira.issue.index.IssueIndexingService
+
+if (issue == null || issue.isSubTask()) {
+    return
+}
+
+def parentVersions = issue.getFixVersions()
+if (!parentVersions) {
+    return
+}
+
+def subtasks = issue.getSubTaskObjects()
+if (!subtasks) {
+    return
+}
+
+def issueManager = ComponentAccessor.getIssueManager()
+def indexingService = ComponentAccessor.getComponent(IssueIndexingService)
+def currentUser = ComponentAccessor.getJiraAuthenticationContext().getLoggedInUser()
+
+if (currentUser == null) {
+    log.warn("No execution user available for ${issue.key}")
+    return
+}
+
+int updatedSubtasks = 0
+
+subtasks.each { subtask ->
+    MutableIssue mutableSubtask = issueManager.getIssueObject(subtask.id)
+    if (mutableSubtask == null) {
+        return
+    }
+
+    def existingVersions = mutableSubtask.getFixVersions() ?: []
+    def mergedVersions = (existingVersions + parentVersions).unique { version -> version.id }
+
+    def existingVersionIds = existingVersions.collect { it.id } as Set
+    def mergedVersionIds = mergedVersions.collect { it.id } as Set
+
+    if (existingVersionIds == mergedVersionIds) {
+        return
+    }
+
+    mutableSubtask.setFixVersions(mergedVersions)
+
+    issueManager.updateIssue(
+            currentUser,
+            mutableSubtask,
+            EventDispatchOption.DO_NOT_DISPATCH,
+            false
+    )
+
+    indexingService.reIndex(mutableSubtask)
+    updatedSubtasks++
+
+    log.info("Propagated fix versions to ${mutableSubtask.key}")
+}
+
+log.info("Fix version propagation completed for ${issue.key}. Updated subtasks: ${updatedSubtasks}")
